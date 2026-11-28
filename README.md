@@ -3,6 +3,7 @@
 Manage Jira Cloud configuration with Terraform through a GitOps pull-request
 workflow, and compare two community Terraform providers on the same baseline.
 
+**Repo:** `wbc-heavy-industries/jira-as-code-lab` ·
 **Work item:** [FL-121](https://washedbutclean.atlassian.net/browse/FL-121) ·
 **Epic:** [FL-7](https://washedbutclean.atlassian.net/browse/FL-7) ·
 **Site:** `washedbutclean.atlassian.net`
@@ -295,36 +296,44 @@ done
 
 ## GitHub configuration
 
-### Repository: free org, public repo
+### Repository and org
 
-**Create a free GitHub organization and put the repo in it, public.** That
-combination costs nothing and gives the most realistic GitOps setup.
+Org: **`wbc-heavy-industries`** (GitHub Free). Repo:
+**`jira-as-code-lab`**, which must be **public**.
 
-| | Personal account | **Free organization** |
-|---|---|---|
-| Cost | $0 | **$0** |
-| `CODEOWNERS` | personal handle only | **`@org/platform-team` teams** |
-| Shared secrets | per-repo | **org-level secrets** |
-| Rulesets | per-repo | **org-wide rulesets** |
-| Actions on public repos | unlimited | unlimited |
+> **Keep the repo public.** On a GitHub **Free** org, branch protection,
+> rulesets and Environments apply to **public** repos only — private repos need
+> GitHub Team (~$4/user/month). Public + free org gives the full control set at
+> no cost. The trade-off is that plan comments are world-readable (see
+> [How secrets stay out of the repository](#how-secrets-stay-out-of-the-repository)),
+> which is acceptable for a sandbox project and would not be for production.
 
-Teams are the reason to bother: `CODEOWNERS` pointing at `@org/platform-team` is
-how review ownership is actually expressed in a real estate, and you cannot
-practise that on a personal account.
+#### Create the `platform-team` team
 
-**Keep the repo public.** On a **free** org, branch protection, rulesets and
-Environments apply to **public** repos only — private repos need GitHub Team
-(~$4/user/month). Public + free org = the full control set at no cost. The
-trade-off is that plan comments are world-readable (see
-[How secrets stay out of the repository](#how-secrets-stay-out-of-the-repository)),
-which is fine for a sandbox project.
+`CODEOWNERS` points every path at `@wbc-heavy-industries/platform-team`. Teams
+are the reason an org is worth having here: review ownership expressed as a team
+is how it works in a real estate, and it cannot be practised on a personal
+account.
 
-Transferring a repo into an org later is a single setting, so starting personal
-and moving is not a one-way door. Just remember to update `CODEOWNERS`.
+1. [Create the team](https://github.com/orgs/wbc-heavy-industries/new-team) —
+   name it exactly `platform-team`.
+2. Add yourself to it.
+3. **Grant it `Write` access to the repo**: Settings → Collaborators and teams →
+   Add team → `platform-team` → Write.
 
-> **An org does not fix self-approval.** GitHub will not let you approve your own
-> PR regardless of org membership, even as the org owner. The environment gate
-> below remains the approval that works solo.
+> **Step 3 is not optional and fails silently.** A team without at least write
+> access to the repository is **not a valid code owner**. GitHub ignores the
+> rule at merge time and surfaces the problem only in the CODEOWNERS editor
+> view. After pushing, open a throwaway PR and confirm a review is actually
+> requested from the team.
+
+#### Self-approval, restated
+
+An org does **not** let you approve your own pull request — not even as org
+owner. With `Require approvals: 1` and no second member, your own PRs are
+unmergeable. The approval that works solo is the **environment** gate below, and
+that is where this repo puts the human decision. See the caveat under
+[Branch protection](#branch-protection--set-these-manually-on-main).
 
 ### Environments
 

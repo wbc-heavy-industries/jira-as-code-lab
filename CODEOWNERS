@@ -1,21 +1,50 @@
-# Code owners for jira-as-code-lab.
+# Code owners for wbc-heavy-industries/jira-as-code-lab.
 #
 # Combined with the "Require review from Code Owners" branch protection rule on
-# main, this makes every change to Terraform or CI reviewable by an accountable
-# owner. See README.md -> "Branch protection" for the settings to enable.
+# main, this makes every change to Jira configuration or CI reviewable by an
+# accountable owner. See README -> "Branch protection".
 #
-# TODO: replace <GITHUB_OWNER> with your GitHub username (or @org/team once an
-# org exists). One command does it:
-#   grep -rl '<GITHUB_OWNER>' . | xargs sed -i '' 's|<GITHUB_OWNER>|your-handle|g'
+# ---------------------------------------------------------------------------
+# Two prerequisites, or this file silently does nothing
+# ---------------------------------------------------------------------------
+# A team is only a valid code owner if BOTH are true:
+#
+#   1. The team exists in the org:
+#      https://github.com/orgs/wbc-heavy-industries/teams
+#   2. The team has at least WRITE access to this repository
+#      (Settings -> Collaborators and teams -> Add team -> Write)
+#
+# A team that fails either test is ignored without an error at merge time --
+# GitHub flags it only in the CODEOWNERS editor view. After pushing, confirm at
+# https://github.com/wbc-heavy-industries/jira-as-code-lab/settings/access
+# and check a test PR actually requests a review.
+#
+# ---------------------------------------------------------------------------
+# Rules are last-match-wins, so order matters: the catch-all goes first.
+# ---------------------------------------------------------------------------
 
-# Default owner for everything
-*                       @<GITHUB_OWNER>
+# Default owner for everything not matched below.
+*                           @wbc-heavy-industries/platform-team
 
+# ---------------------------------------------------------------------------
 # Terraform that mutates live Jira configuration
-/stacks/                @<GITHUB_OWNER>
-/baseline/              @<GITHUB_OWNER>
+# ---------------------------------------------------------------------------
+# The highest-consequence paths in the repo. baseline/ is listed separately
+# because a one-line edit there replans BOTH stacks.
+/stacks/                    @wbc-heavy-industries/platform-team
+/baseline/                  @wbc-heavy-industries/platform-team
 
-# CI, secrets plumbing and the approval gates themselves
-/.github/               @<GITHUB_OWNER>
-/CODEOWNERS             @<GITHUB_OWNER>
-/.pre-commit-config.yaml @<GITHUB_OWNER>
+# ---------------------------------------------------------------------------
+# The control plane -- CI, the approval gates, and this file
+# ---------------------------------------------------------------------------
+# Whoever can change these can change who is allowed to approve anything, so
+# they warrant the same review as the Terraform itself. In a larger org these
+# lines are where you would point at a separate security team.
+/.github/                   @wbc-heavy-industries/platform-team
+/CODEOWNERS                 @wbc-heavy-industries/platform-team
+/.pre-commit-config.yaml    @wbc-heavy-industries/platform-team
+/.tflint.hcl                @wbc-heavy-industries/platform-team
+
+# Credential handling and the REST workaround that bypasses Terraform.
+/.envrc.example             @wbc-heavy-industries/platform-team
+/scripts/                   @wbc-heavy-industries/platform-team
