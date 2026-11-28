@@ -2,9 +2,17 @@
 # Plan on every pull request. Posts one sticky comment per stack so a reviewer
 # can read the diff without opening the Actions log.
 #
-# This workflow NEVER applies. The only credentials it sees come from the
-# `jira-sandbox-plan` environment, which should hold a read-scoped token and
-# must have NO required reviewers (otherwise every plan would block).
+# This workflow NEVER applies, and cannot: the only credentials it sees come
+# from the `jira-sandbox-plan` environment, which holds a READ-ONLY scoped
+# Atlassian token. Even a compromised plan job cannot modify Jira.
+#
+# That environment must have NO required reviewers -- otherwise every plan would
+# block on an approval, and the plan comment a reviewer needs *before* approving
+# would never appear.
+#
+# Note `on: pull_request`, NOT `pull_request_target`. On a public repo anyone can
+# fork and open a PR; with `pull_request`, fork PRs get no secrets and a
+# read-only GITHUB_TOKEN. Do not change this trigger.
 name: terraform-pr
 
 on:

@@ -173,29 +173,85 @@ pipx install detect-secrets
 Terraform must be **≥ 1.7** (this repo is tested on `1.17.2`, which CI pins).
 1.7 is the floor because `import` blocks are used in `imports.tf`.
 
-### 2. Jira service account
+### 2. Jira service account and tokens
 
 Already created: **`svc_jac_terraform`**
-(accountId `712020:447483b8-c6bf-4e83-b340-206966ceda75`).
-
-It needs **Jira administrator** on the site to manage schemes and global
-objects. Generate its API token from
-[Atlassian admin → Service accounts](https://admin.atlassian.com/o/6b39afa2-51f5-402f-8661-35f012419add/service-accounts)
-→ Credentials.
+(accountId `712020:447483b8-c6bf-4e83-b340-206966ceda75`), in
+[Atlassian admin → Service accounts](https://admin.atlassian.com/o/6b39afa2-51f5-402f-8661-35f012419add/service-accounts).
 
 **Never use a personal admin token.** A service account can be scoped, rotated
 and revoked without touching a human's access, and every change in the Jira
 audit log is attributable to automation rather than to a person.
 
+#### Two tokens, not one
+
+Service accounts can only issue **scoped** API tokens, and a token's scopes
+**cannot be changed after creation**. Use that to your advantage — create two:
+
+| Token | Scopes | Used by | Can it change Jira? |
+|---|---|---|---|
+| `jira-lab-ro` | `read:jira-work`, `read:jira-user`, `read:group:jira` | `terraform-pr`, `drift-detect`, your laptop | **No** |
+| `jira-lab-rw` | the above plus `write:jira-work`, `manage:jira-project`, `manage:jira-configuration`, `write:group:jira` | `terraform-apply` only | Yes |
+
+`manage:jira-configuration` is the scope that permits creating projects, custom
+fields, schemes and workflows. Group management has no classic scope, so the
+granular `read:group:jira` / `write:group:jira` are needed for
+`tf-lab-approvers-*`. Grant `delete:group:jira` only if you intend Terraform to
+be able to destroy groups.
+
+This split is the point: **a leaked plan token cannot modify Jira.** Planning and
+drift detection need read access only, so nothing that runs automatically and
+unattended holds write capability. Only the human-approved apply job does.
+
+#### The API URL is not the browse URL
+
+Scoped tokens must go through the platform API gateway. They return **401**
+against `https://washedbutclean.atlassian.net`.
+
+```
+browse URL (for humans)   https://washedbutclean.atlassian.net
+API base  (for Terraform) https://api.atlassian.com/ex/jira/b8807c33-518e-442d-b49e-6c71b22c87ba
+```
+
+So `JIRA_URL` / `ATLASSIAN_URL` must be set to the **gateway** form. The cloudId
+is recorded in `baseline/baseline.yaml` under `site.cloud_id`; re-derive it any
+time with `curl -s https://washedbutclean.atlassian.net/_edge/tenant_info`.
+
+> **No trailing slash.** Both providers build request URLs by plain
+> concatenation (`BaseURL + "/rest/api/3/..."`) with no normalising, so a
+> trailing slash yields a double slash and a 404.
+
+A service account's email is of the form `<name>@serviceaccount.atlassian.com`.
+Copy the exact address from its page in admin.atlassian.com rather than guessing.
+
 ### 3. Local credentials
 
 ```bash
+# Store the tokens in the macOS Keychain. `-w` with no value prompts, so the
+# token never enters your shell history.
+security add-generic-password -a "$USER" -s jira-lab-token-ro -w
+security add-generic-password -a "$USER" -s jira-lab-token-rw -w
+
 cp .envrc.example .envrc
-$EDITOR .envrc          # paste the service account email + token
+$EDITOR .envrc          # set JIRA_EMAIL
 direnv allow
 ```
 
-`.envrc` is gitignored. `.envrc.example` must only ever contain placeholders.
+`.envrc` reads the token out of the Keychain at shell-entry time, so **no token
+is ever written to disk in plaintext**. It defaults to the **read-only** token:
+local runs should only ever plan, because applies belong in CI where the
+approval gate and the audit trail are.
+
+`.envrc` is gitignored; `.envrc.example` contains placeholders only.
+
+To rotate a token: revoke it in admin.atlassian.com, create a replacement, then
+
+```bash
+security delete-generic-password -a "$USER" -s jira-lab-token-ro
+security add-generic-password -a "$USER" -s jira-lab-token-ro -w
+```
+
+and update the corresponding GitHub environment secret.
 
 ### 4. HCP Terraform (remote state + locking)
 
@@ -239,38 +295,99 @@ done
 
 ## GitHub configuration
 
-### Repository
+### Repository: free org, public repo
 
-Make the repo **public**. Branch protection, Environments and required reviewers
-are free on public repos for a personal account; on a **private** repo they need
-GitHub Pro. No organization is required — `CODEOWNERS` works with a personal
-handle.
+**Create a free GitHub organization and put the repo in it, public.** That
+combination costs nothing and gives the most realistic GitOps setup.
+
+| | Personal account | **Free organization** |
+|---|---|---|
+| Cost | $0 | **$0** |
+| `CODEOWNERS` | personal handle only | **`@org/platform-team` teams** |
+| Shared secrets | per-repo | **org-level secrets** |
+| Rulesets | per-repo | **org-wide rulesets** |
+| Actions on public repos | unlimited | unlimited |
+
+Teams are the reason to bother: `CODEOWNERS` pointing at `@org/platform-team` is
+how review ownership is actually expressed in a real estate, and you cannot
+practise that on a personal account.
+
+**Keep the repo public.** On a **free** org, branch protection, rulesets and
+Environments apply to **public** repos only — private repos need GitHub Team
+(~$4/user/month). Public + free org = the full control set at no cost. The
+trade-off is that plan comments are world-readable (see
+[How secrets stay out of the repository](#how-secrets-stay-out-of-the-repository)),
+which is fine for a sandbox project.
+
+Transferring a repo into an org later is a single setting, so starting personal
+and moving is not a one-way door. Just remember to update `CODEOWNERS`.
+
+> **An org does not fix self-approval.** GitHub will not let you approve your own
+> PR regardless of org membership, even as the org owner. The environment gate
+> below remains the approval that works solo.
 
 ### Environments
 
-Two environments, deliberately split so that planning never waits on a human
-and applying always does.
+Two environments, deliberately split so that planning never waits on a human,
+applying always does, and nothing unattended holds write access.
 
 | Environment | Used by | Required reviewers | Token |
 |---|---|---|---|
-| `jira-sandbox-plan` | `terraform-pr.yml`, `drift-detect.yml` | **none** | read-scoped if possible |
-| `jira-sandbox` | `terraform-apply.yml` | **you** | write |
+| `jira-sandbox-plan` | `terraform-pr.yml`, `drift-detect.yml` | **none** | `jira-lab-ro` (read-only) |
+| `jira-sandbox` | `terraform-apply.yml` | **you** | `jira-lab-rw` (read-write) |
 
 If the credentials lived only in the gated environment, every PR plan would also
 block on an approval, and the plan comment — the thing a reviewer needs *before*
 approving — would never appear.
 
-Secrets in **both** environments:
+Set these secrets in **each** environment, with the token differing between them:
 
-| Secret | Value |
-|---|---|
-| `JIRA_URL` | `https://washedbutclean.atlassian.net` |
-| `JIRA_EMAIL` | the `svc_jac_terraform` email |
-| `JIRA_API_TOKEN` | the service account API token |
-| `TF_API_TOKEN` | an HCP Terraform API token (for remote state) |
+| Secret | `jira-sandbox-plan` | `jira-sandbox` |
+|---|---|---|
+| `JIRA_URL` | `https://api.atlassian.com/ex/jira/b8807c33-518e-442d-b49e-6c71b22c87ba` | same |
+| `JIRA_EMAIL` | the `svc_jac_terraform` email | same |
+| `JIRA_API_TOKEN` | **`jira-lab-ro`** | **`jira-lab-rw`** |
+| `TF_API_TOKEN` | HCP Terraform API token | same |
 
 The workflows map `JIRA_*` onto `ATLASSIAN_*` themselves, so one set of secrets
 drives both stacks.
+
+### How secrets stay out of the repository
+
+GitHub Actions secrets are **not stored in git**. They live encrypted in
+repository settings, are decrypted only into the runner at job runtime, and are
+automatically masked if echoed to a log. Making this repository public publishes
+the *code*, never the secrets.
+
+What keeps that true here:
+
+- **`on: pull_request`, never `pull_request_target`.** On a public repo anyone
+  can fork and open a PR. With `pull_request`, fork PRs receive **no secrets**
+  and a read-only `GITHUB_TOKEN`. `pull_request_target` runs the *base* branch's
+  workflow with full secrets against attacker-authored code, and is the most
+  common way public Actions setups leak credentials. The plan job simply fails
+  for fork PRs, which is the correct outcome.
+- **Provider blocks are empty**, so credentials arrive only via the environment
+  and cannot reach a `.tf` file, a `.tfvars` file, the state file or a plan.
+- **Plan files are never uploaded as artifacts** — only a trimmed text summary.
+- **`.gitignore` covers** `.envrc`, `*.tfvars` (keeping `*.tfvars.example`),
+  `*.tfstate*` and `crash.log`.
+- **`detect-secrets` runs in pre-commit**, so a pasted credential fails the
+  commit rather than reaching a branch.
+- **`persist-credentials: false`** on every checkout, so `GITHUB_TOKEN` is not
+  left in `.git/config` for a later step to pick up.
+
+Two residual exposures to be aware of rather than surprised by:
+
+- **Plan output is posted publicly.** On a public repo the plan comment is
+  world-readable. It contains no credentials — but it does contain Atlassian
+  accountIds, group names and project structure. That is acceptable for a
+  sandbox project; it would not be for a production estate, where the repo
+  should be private (GitHub Pro / Team) or the comment reduced to a summary.
+- **Terraform state can contain resource attributes.** State lives in HCP
+  Terraform, never in git, and `*.tfstate*` is gitignored. The API token is
+  provider configuration rather than a resource attribute, so it is not written
+  to state.
 
 ### Branch protection — set these manually on `main`
 
@@ -493,30 +610,31 @@ silently re-resolving.
 
 ## Security notes
 
-- **No secrets in the repo.** CI reads `JIRA_*` / `TF_API_TOKEN` from GitHub
-  Actions environment secrets; local runs read them from a gitignored `.envrc`.
-  `.envrc.example` holds placeholders only, and `detect-secrets` runs in
-  pre-commit.
-- **The provider blocks are empty on purpose.** Credentials arrive only through
-  the environment, so a token can never land in a `.tf` file, a `.tfvars` file,
-  the state file or a plan artifact.
-- **Plan files are never uploaded as artifacts.** `tfplan` can contain readable
-  resource data; only the trimmed human-readable summary is posted.
-- **Workflow permissions are least-privilege.** `contents: read` everywhere,
-  plus `pull-requests: write` for the plan comment and `issues: write` for the
-  drift issue. Nothing has write access to the repo contents.
-- **Every action is pinned to a commit SHA**, with the version tag in a trailing
-  comment, so a compromised or re-pointed tag cannot change what CI runs.
-- **`persist-credentials: false`** on every checkout, so the `GITHUB_TOKEN` is
-  not left in `.git/config` where a later step could use it.
+Credential handling is covered in detail under
+[How secrets stay out of the repository](#how-secrets-stay-out-of-the-repository).
+The rest of the posture:
+
+- **Least-privilege tokens.** The plan and drift jobs hold a **read-only**
+  scoped token; only the human-approved apply job holds a read-write one. Nothing
+  that runs unattended can modify Jira.
+- **Least-privilege workflow permissions.** `contents: read` everywhere, plus
+  `pull-requests: write` for the plan comment and `issues: write` for the drift
+  issue. Nothing can write to repository contents.
+- **Every action pinned to a commit SHA**, with the version tag in a trailing
+  comment, so a re-pointed or compromised tag cannot change what CI runs.
 - **Applies are never cancelled** (`cancel-in-progress: false`) and are
-  serialised (`max-parallel: 1`). A half-applied change with a released state
+  serialised (`max-parallel: 1`). A half-applied change holding a released state
   lock is the worst available outcome.
 - **State is remote and locked** — one HCP workspace per stack, so the apply job
   and the nightly drift job cannot race.
 - **Dedicated service account.** `svc_jac_terraform`, not a personal admin
   token, so automation's access is separately revocable and separately
   attributable in the Jira audit log.
+- **`prevent_destroy`** on both projects, because a Jira project cannot be
+  deleted and recreated without losing every issue in it.
+- **Scopes are immutable.** An Atlassian token's scopes cannot be edited after
+  creation, so widening access requires creating a new token — which is a
+  deliberate, visible act rather than a silent settings change.
 
 ### Out of scope
 

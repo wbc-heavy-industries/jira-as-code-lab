@@ -31,7 +31,9 @@ jobs:
     name: drift (${{ matrix.stack }})
     runs-on: ubuntu-latest
 
-    # Read-only credentials are enough here.
+    # Read-only credentials are enough, and are all this gets: the
+    # jira-sandbox-plan environment holds the read-only scoped token. A nightly
+    # unattended job should not be able to change Jira.
     environment: jira-sandbox-plan
 
     concurrency:

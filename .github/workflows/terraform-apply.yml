@@ -33,7 +33,8 @@ jobs:
     name: apply (${{ matrix.stack }})
     runs-on: ubuntu-latest
 
-    # The approval gate AND the source of the Jira write credentials.
+    # The approval gate AND the only place the read-WRITE Atlassian token
+    # exists. Write access to Jira is reachable only through a human approval.
     environment:
       name: jira-sandbox
       url: https://washedbutclean.atlassian.net/jira/projects

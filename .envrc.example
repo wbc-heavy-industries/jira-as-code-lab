@@ -3,24 +3,74 @@
 #   cp .envrc.example .envrc && $EDITOR .envrc && direnv allow
 #
 # .envrc is gitignored. PLACEHOLDERS ONLY in this file -- never paste a real
-# token here. Use the dedicated Jira service account token, not your personal
-# admin token.
+# token here. The pattern below keeps the token in the macOS Keychain so it is
+# never written to disk in plaintext and never lands in shell history.
 #
-# Token source: Atlassian admin -> Service accounts -> svc_jac_terraform -> Credentials
+# ---------------------------------------------------------------------------
+# One-time Keychain setup
+# ---------------------------------------------------------------------------
+# `-w` with no value prompts for the token instead of taking it as an argument,
+# so it does not end up in ~/.zsh_history:
+#
+#   security add-generic-password -a "$USER" -s jira-lab-token-ro -w
+#   security add-generic-password -a "$USER" -s jira-lab-token-rw -w
+#
+# To rotate, delete then re-add:
+#   security delete-generic-password -a "$USER" -s jira-lab-token-ro
+#
+# On Linux, substitute `pass`, `gopass` or `secret-tool`.
+
+# ---------------------------------------------------------------------------
+# API base URL -- NOT the browse URL
+# ---------------------------------------------------------------------------
+# svc_jac_terraform is an Atlassian *service account*, and service accounts can
+# only issue SCOPED API tokens. Scoped tokens must go through the platform API
+# gateway; they return 401 against https://washedbutclean.atlassian.net.
+#
+#   browse URL (humans):  https://washedbutclean.atlassian.net
+#   API base  (Terraform): https://api.atlassian.com/ex/jira/<cloudId>
+#
+# cloudId for washedbutclean.atlassian.net is below. Re-derive it any time with:
+#   curl -s https://washedbutclean.atlassian.net/_edge/tenant_info
+#
+# NO TRAILING SLASH -- both providers concatenate `BaseURL + "/rest/api/3/..."`
+# without normalising, so a trailing slash produces a double slash and a 404.
+export JIRA_URL="https://api.atlassian.com/ex/jira/b8807c33-518e-442d-b49e-6c71b22c87ba"
+
+# ---------------------------------------------------------------------------
+# Identity
+# ---------------------------------------------------------------------------
+# A service account's email is of the form <name>@serviceaccount.atlassian.com.
+# Copy the exact address from its page in admin.atlassian.com -- do not guess:
 #   https://admin.atlassian.com/o/6b39afa2-51f5-402f-8661-35f012419add/service-accounts
-
-# ---- stacks/procorp (procorp-solutions/jira) ----
-export JIRA_URL="https://washedbutclean.atlassian.net"
 export JIRA_EMAIL="REPLACE_WITH_SERVICE_ACCOUNT_EMAIL"
-export JIRA_API_TOKEN="REPLACE_WITH_API_TOKEN"
 
-# ---- stacks/gothub97 (gothub97/atlassian) ----
-# Same credentials, different variable names. Both providers talk to the same site.
+# ---------------------------------------------------------------------------
+# Token: read-only by default
+# ---------------------------------------------------------------------------
+# Local runs should only ever plan. Applies go through CI, where the approval
+# gate and the audit trail live -- so the laptop gets the read-only token and
+# physically cannot change Jira.
+export JIRA_API_TOKEN="$(security find-generic-password -a "$USER" -s jira-lab-token-ro -w 2>/dev/null)"
+
+# Uncomment ONLY for a deliberate local import or a break-glass fix, and
+# comment it straight back out afterwards.
+# export JIRA_API_TOKEN="$(security find-generic-password -a "$USER" -s jira-lab-token-rw -w 2>/dev/null)"
+
+if [ -z "${JIRA_API_TOKEN}" ]; then
+  echo "direnv: WARNING no token in Keychain (jira-lab-token-ro). See .envrc.example." >&2
+fi
+
+# ---------------------------------------------------------------------------
+# stacks/gothub97 reads ATLASSIAN_* for the identical credentials
+# ---------------------------------------------------------------------------
 export ATLASSIAN_URL="$JIRA_URL"
 export ATLASSIAN_EMAIL="$JIRA_EMAIL"
 export ATLASSIAN_API_TOKEN="$JIRA_API_TOKEN"
 
-# ---- HCP Terraform ----
-# Prefer `terraform login` (writes ~/.terraform.d/credentials.tfrc.json) over
-# exporting a token here.
-# export TF_TOKEN_app_terraform_io="REPLACE_WITH_HCP_TOKEN"
+# ---------------------------------------------------------------------------
+# HCP Terraform
+# ---------------------------------------------------------------------------
+# Prefer `terraform login`, which writes ~/.terraform.d/credentials.tfrc.json,
+# over exporting a token here.
+# export TF_TOKEN_app_terraform_io="$(security find-generic-password -a "$USER" -s hcp-terraform-token -w 2>/dev/null)"

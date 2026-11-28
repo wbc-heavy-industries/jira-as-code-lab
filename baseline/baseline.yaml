@@ -9,9 +9,20 @@
 schema_version: 1
 
 site:
+  # Human browse URL. Used only to build the project_url outputs -- NOT the URL
+  # Terraform authenticates against.
   url: https://washedbutclean.atlassian.net
+
+  # Terraform talks to the platform API gateway instead, because
+  # svc_jac_terraform is a service account and service accounts can only issue
+  # SCOPED tokens, which 401 against the *.atlassian.net host:
+  #   https://api.atlassian.com/ex/jira/<cloud_id>
+  # That value is set per-environment via JIRA_URL / ATLASSIAN_URL, never here.
+  cloud_id: b8807c33-518e-442d-b49e-6c71b22c87ba
+
   # Atlassian service account that owns every API call. Created manually; see
-  # README -> "Manual steps". Its accountId is var.project_lead_account_id.
+  # README -> "Jira service account and tokens". Its accountId is
+  # var.project_lead_account_id.
   service_account_name: svc_jac_terraform
 
 # ---------------------------------------------------------------------------
