@@ -1,0 +1,525 @@
+# jira-as-code-lab
+
+Manage Jira Cloud configuration with Terraform through a GitOps pull-request
+workflow, and compare two community Terraform providers on the same baseline.
+
+**Work item:** [FL-121](https://washedbutclean.atlassian.net/browse/FL-121) ·
+**Epic:** [FL-7](https://washedbutclean.atlassian.net/browse/FL-7) ·
+**Site:** `washedbutclean.atlassian.net`
+
+---
+
+## Why this exists
+
+Jira configuration normally changes by someone clicking in an admin UI. There is
+no diff, no review, no approval and no audit trail — the change just happens.
+For anything access-related that is a control gap.
+
+This repo moves Jira configuration behind the same controls as code:
+
+| Control | How it is enforced here |
+|---|---|
+| Peer review | Branch protection + `CODEOWNERS`; nothing reaches `main` directly |
+| Change preview | `terraform plan` runs on the PR and is posted as a comment |
+| Explicit approval | `terraform apply` is gated on a GitHub Environment with a required reviewer |
+| Least privilege | `ADMINISTER_PROJECTS` is held by one named group, not by individuals |
+| Audit trail | Every change is a commit, a PR, a plan and an apply log |
+| Detection | A nightly plan opens a GitHub issue when Jira drifts from the repo |
+| Blast-radius limit | `prevent_destroy` on the projects; a dedicated service account, never a personal admin token |
+
+The second purpose is the evaluation in [`COMPARISON.md`](COMPARISON.md): the
+same baseline is implemented twice, once per provider, so their differences are
+visible rather than theoretical.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph dev["Local"]
+        direction LR
+        E["baseline/baseline.yaml<br/><i>provider-agnostic desired state</i>"]
+        P["pre-commit<br/>fmt · validate · tflint · detect-secrets"]
+        E --> P
+    end
+
+    subgraph gh["GitHub"]
+        direction TB
+        PR["Pull request<br/><i>feat/* → main</i>"]
+        PLAN["<b>terraform-pr.yml</b><br/>fmt-check · init · validate<br/>tflint · plan<br/><i>matrix: both stacks</i>"]
+        CMT["Plan posted as a<br/>sticky PR comment"]
+        REV["Review gate<br/><i>1 approval · CODEOWNERS<br/>· required checks</i>"]
+        MAIN["main"]
+        APPLY["<b>terraform-apply.yml</b><br/>apply + idempotency re-plan"]
+        ENV{{"Environment <b>jira-sandbox</b><br/><i>required reviewer</i>"}}
+        DRIFT["<b>drift-detect.yml</b><br/>nightly plan -detailed-exitcode"]
+        ISSUE["GitHub issue<br/><i>opened on drift</i>"]
+    end
+
+    subgraph state["State"]
+        HCP[("HCP Terraform<br/><i>one workspace per stack</i><br/>remote state + locking")]
+    end
+
+    subgraph jira["Jira Cloud — washedbutclean"]
+        direction LR
+        TFPRO["<b>TFPRO</b><br/><i>procorp-solutions/jira 0.0.4</i>"]
+        TFGOT["<b>TFGOT</b><br/><i>gothub97/atlassian 0.4.0</i>"]
+    end
+
+    SVC["svc_jac_terraform<br/><i>service account + API token</i>"]
+
+    P --> PR
+    PR --> PLAN --> CMT --> REV
+    REV -->|merge| MAIN
+    MAIN --> APPLY
+    ENV -.->|blocks until approved| APPLY
+    APPLY --> TFPRO
+    APPLY --> TFGOT
+    DRIFT -->|reads| TFPRO
+    DRIFT -->|reads| TFGOT
+    DRIFT -->|exit code 2| ISSUE
+    ISSUE -.->|"encode it, or revert it"| PR
+
+    PLAN <--> HCP
+    APPLY <--> HCP
+    DRIFT <--> HCP
+
+    SVC -.->|auth| APPLY
+    SVC -.->|auth| PLAN
+    SVC -.->|auth| DRIFT
+
+    classDef gate fill:#fff4e5,stroke:#d97706,stroke-width:2px
+    classDef jiraNode fill:#e8f0fe,stroke:#1a73e8
+    classDef warn fill:#fdecea,stroke:#d93025
+    class ENV,REV gate
+    class TFPRO,TFGOT jiraNode
+    class ISSUE warn
+```
+
+### The two stacks
+
+Both root modules read the **same** `baseline/baseline.yaml`. Every difference
+between them is a provider capability difference, not a difference in intent.
+
+| | `stacks/procorp` | `stacks/gothub97` |
+|---|---|---|
+| Provider | `procorp-solutions/jira` `= 0.0.4` | `gothub97/atlassian` `= 0.4.0` |
+| Sandbox project | `TFPRO` | `TFGOT` |
+| Env vars | `JIRA_*` | `ATLASSIAN_*` |
+| HCP workspace | `jira-lab-procorp` | `jira-lab-gothub97` |
+| Global-object namespace | `(TFPRO)` / `-tfpro` | `(TFGOT)` / `-tfgot` |
+
+### Why names are namespaced
+
+Only **projects** are project-scoped in Jira. Issue types, custom fields,
+groups, workflows, workflow schemes and permission schemes are all
+**site-global**. Two stacks on one Jira site would therefore fight over the same
+objects by name, and whichever applied second would fail or silently adopt the
+other's resource.
+
+`var.namespace` suffixes every global object: `Access Request (TFPRO)` vs
+`Access Request (TFGOT)`, `tf-lab-approvers-tfpro` vs `tf-lab-approvers-tfgot`.
+Set it to `""` when a single stack owns a whole site. See gap **G5** in
+[`COMPARISON.md`](COMPARISON.md).
+
+---
+
+## Repository layout
+
+```
+.
+├── README.md                      this file
+├── COMPARISON.md                  the provider evaluation matrix
+├── CODEOWNERS                     who must review what
+├── .envrc.example                 local credential template (direnv)
+├── .pre-commit-config.yaml        fmt · validate · tflint · detect-secrets
+├── .tflint.hcl
+├── baseline/
+│   └── baseline.yaml              provider-agnostic desired state (read by BOTH stacks)
+├── stacks/
+│   ├── procorp/                   root module — procorp-solutions/jira
+│   │   ├── versions.tf            required_version + exact provider pin
+│   │   ├── providers.tf           empty block; credentials come from the environment
+│   │   ├── backend.tf             HCP Terraform; S3+DynamoDB alternative commented
+│   │   ├── variables.tf
+│   │   ├── main.tf                locals + resources
+│   │   ├── outputs.tf
+│   │   ├── imports.tf             pre-written import blocks for adopting existing objects
+│   │   ├── .terraform.lock.hcl    committed, locked for linux_amd64 + darwin_arm64/amd64
+│   │   └── terraform.tfvars.example
+│   └── gothub97/                  root module — gothub97/atlassian (same file set)
+├── scripts/
+│   └── sync-field-options.py      workaround for gap G1 (select options)
+└── .github/
+    ├── pull_request_template.md
+    └── workflows/
+        ├── terraform-pr.yml       on PR: fmt · init · validate · tflint · plan → PR comment
+        ├── terraform-apply.yml    on push to main: apply, gated on the jira-sandbox environment
+        └── drift-detect.yml       nightly: plan -detailed-exitcode → opens/updates an issue
+```
+
+---
+
+## Setup
+
+### 1. Prerequisites
+
+```bash
+brew install terraform tflint pre-commit direnv gh
+pipx install detect-secrets
+```
+
+Terraform must be **≥ 1.7** (this repo is tested on `1.17.2`, which CI pins).
+1.7 is the floor because `import` blocks are used in `imports.tf`.
+
+### 2. Jira service account
+
+Already created: **`svc_jac_terraform`**
+(accountId `712020:447483b8-c6bf-4e83-b340-206966ceda75`).
+
+It needs **Jira administrator** on the site to manage schemes and global
+objects. Generate its API token from
+[Atlassian admin → Service accounts](https://admin.atlassian.com/o/6b39afa2-51f5-402f-8661-35f012419add/service-accounts)
+→ Credentials.
+
+**Never use a personal admin token.** A service account can be scoped, rotated
+and revoked without touching a human's access, and every change in the Jira
+audit log is attributable to automation rather than to a person.
+
+### 3. Local credentials
+
+```bash
+cp .envrc.example .envrc
+$EDITOR .envrc          # paste the service account email + token
+direnv allow
+```
+
+`.envrc` is gitignored. `.envrc.example` must only ever contain placeholders.
+
+### 4. HCP Terraform (remote state + locking)
+
+State must be remote and locked: the apply job on `main` and the nightly drift
+plan can otherwise race and corrupt state.
+
+1. Sign up at [app.terraform.io](https://app.terraform.io) — the free tier is
+   enough. Creating an organization is part of signup.
+2. Create two workspaces, both with **Execution mode: Local**:
+   - `jira-lab-procorp`
+   - `jira-lab-gothub97`
+3. Replace `<HCP_ORG>` in both `stacks/*/backend.tf` with your org name.
+4. `terraform login` once.
+
+> **Execution mode must be Local.** Terraform runs in GitHub Actions here; HCP
+> is used only for state storage and locking. In the default "Remote" mode HCP
+> would try to run the plan itself and would not have the `JIRA_*` environment
+> variables.
+
+An **S3 + DynamoDB** alternative is in each `backend.tf` in commented form.
+
+### 5. Pre-commit
+
+```bash
+pre-commit install
+detect-secrets scan > .secrets.baseline   # first time only
+pre-commit run --all-files
+```
+
+### 6. Local verification (no credentials needed)
+
+```bash
+terraform fmt -recursive -check
+for s in procorp gothub97; do
+  terraform -chdir="stacks/$s" init -backend=false
+  terraform -chdir="stacks/$s" validate
+done
+```
+
+---
+
+## GitHub configuration
+
+### Repository
+
+Make the repo **public**. Branch protection, Environments and required reviewers
+are free on public repos for a personal account; on a **private** repo they need
+GitHub Pro. No organization is required — `CODEOWNERS` works with a personal
+handle.
+
+### Environments
+
+Two environments, deliberately split so that planning never waits on a human
+and applying always does.
+
+| Environment | Used by | Required reviewers | Token |
+|---|---|---|---|
+| `jira-sandbox-plan` | `terraform-pr.yml`, `drift-detect.yml` | **none** | read-scoped if possible |
+| `jira-sandbox` | `terraform-apply.yml` | **you** | write |
+
+If the credentials lived only in the gated environment, every PR plan would also
+block on an approval, and the plan comment — the thing a reviewer needs *before*
+approving — would never appear.
+
+Secrets in **both** environments:
+
+| Secret | Value |
+|---|---|
+| `JIRA_URL` | `https://washedbutclean.atlassian.net` |
+| `JIRA_EMAIL` | the `svc_jac_terraform` email |
+| `JIRA_API_TOKEN` | the service account API token |
+| `TF_API_TOKEN` | an HCP Terraform API token (for remote state) |
+
+The workflows map `JIRA_*` onto `ATLASSIAN_*` themselves, so one set of secrets
+drives both stacks.
+
+### Branch protection — set these manually on `main`
+
+Settings → Branches → Add branch protection rule → `main`:
+
+- [ ] **Require a pull request before merging**
+- [ ] **Require approvals: 1**
+- [ ] **Require review from Code Owners**
+- [ ] **Dismiss stale pull request approvals when new commits are pushed**
+- [ ] **Require status checks to pass before merging**, and mark these required:
+      `plan (procorp)` and `plan (gothub97)`
+- [ ] **Require branches to be up to date before merging**
+- [ ] **Require conversation resolution before merging**
+- [ ] **Do not allow bypassing the above settings** (applies the rules to admins
+      — i.e. to you)
+- [ ] **Allow force pushes: OFF**
+- [ ] **Allow deletions: OFF**
+
+> **Solo-operator caveat, worth knowing before you demo.** GitHub will not let
+> you approve your own pull request. With "Require approvals: 1" enabled and no
+> second collaborator, you cannot merge your own PR at all.
+>
+> GitHub **will** let you approve your own *deployment*. So the human gate that
+> actually works solo is the `jira-sandbox` environment reviewer, and that is
+> where this repo puts the approval step.
+>
+> Pick one:
+> - **Demoing solo:** leave "Require approvals" **off**, keep required status
+>   checks and the environment gate on. The PR → plan → merge → approve → apply
+>   flow works end to end, and the approval is real.
+> - **Demoing the full control set:** add a second collaborator (or a second
+>   account) and turn "Require approvals: 1" on.
+>
+> Either way the plan comment, the required checks, CODEOWNERS and the
+> environment approval are all genuine. Only the PR-approval step needs a second
+> human.
+
+---
+
+## Demo script (5–10 minutes)
+
+Have these tabs open: the Jira project, the repo's Actions tab, and a terminal.
+
+### 0 · Before you start (30s)
+
+```bash
+terraform -chdir=stacks/gothub97 output project_url
+```
+
+Open `TFGOT` in Jira. Show **Project settings → People / Permissions**:
+`ADMINISTER_PROJECTS` is held by `tf-lab-approvers-tfgot`, and that group has
+exactly one member. *"This is the current state, and all of it is in git."*
+
+### 1 · Make a change the right way (90s)
+
+```bash
+git switch -c feat/add-approver
+```
+
+Edit `baseline/baseline.yaml` and add an accountId under
+`groups.approvers.members`:
+
+```yaml
+    members:
+      - 712020:066fe7da-4d33-4074-9529-3dff7a2d0ba9
+      - 712020:447483b8-c6bf-4e83-b340-206966ceda75   # svc_jac_terraform
+```
+
+```bash
+git commit -am "Add service account to tf-lab-approvers (FL-121)"
+git push -u origin feat/add-approver
+gh pr create --fill
+```
+
+> Use a **group member** or an **issue type** as the demo change. Adding a
+> *Data Classification option* looks like the obvious edit but produces **no
+> plan diff** — neither provider manages select options (gap **G1**). Mentioning
+> that out loud is a good demo beat; discovering it live is not.
+
+### 2 · Show the plan on the PR (90s)
+
+The `terraform-pr` workflow runs for both stacks. Point out:
+
+- Two plan comments, one per stack, each showing
+  `+ 1 to add` for the group membership.
+- The checks list: `plan (procorp)`, `plan (gothub97)` — both required.
+- The PR template's plan-reviewed and rollback sections.
+- *"Nothing has touched Jira yet. This is a preview."*
+
+### 3 · Approve and merge (30s)
+
+Approve the PR (or merge, if demoing solo — see the caveat above). CODEOWNERS
+requested the review; the required checks gate the merge button.
+
+### 4 · Approve the environment gate (60s)
+
+`terraform-apply` starts on `main` and immediately pauses:
+**"Review pending deployments → jira-sandbox"**.
+
+*"This is the second gate. Merging the code was not the same as changing Jira."*
+
+Approve it. Watch the apply, then the **idempotency re-plan** that runs straight
+after — `No changes` is the provider proving it is well-behaved, and the result
+feeds §2 of `COMPARISON.md`.
+
+### 5 · Show the change in Jira (30s)
+
+Refresh the group in Jira. The new member is there. *"Code review added that
+person, and the PR is the audit record of who approved it and why."*
+
+### 6 · Break it on purpose, then catch it (2 min)
+
+In the Jira UI, add some other user to `tf-lab-approvers-tfgot` by hand — a
+privilege escalation that bypassed review entirely.
+
+```bash
+gh workflow run drift-detect.yml
+```
+
+The nightly job runs on demand too. `terraform plan -detailed-exitcode` returns
+**2**, and the workflow opens an issue titled **"Drift detected:
+stacks/gothub97"** containing the diff, the timestamp and the two ways to
+resolve it:
+
+1. The UI change was wrong → re-run `terraform-apply` to revert Jira.
+2. The UI change was right → open a PR that encodes it in `baseline.yaml`.
+
+*"The UI is still there and people can still use it. The difference is that now
+it gets noticed, and there is a dated artifact saying so."*
+
+### 7 · Close (30s)
+
+Open [`COMPARISON.md`](COMPARISON.md) and land the headline finding: **the
+baseline is not fully satisfiable by either provider alone.** procorp cannot
+build the workflow (G2); gothub97 cannot attach it (G4); neither can manage the
+field options (G1). The reusable asset is the control pattern, not the provider.
+
+---
+
+## Operations
+
+### Everyday change
+
+Branch → edit `baseline/baseline.yaml` (or a stack's `.tf`) → PR → read the plan
+comment → approve → merge → approve the environment gate → verify in Jira.
+
+Never `terraform apply` from a laptop against the sandbox. It works, and it
+defeats the entire point.
+
+### Adopting an object that already exists
+
+Each stack's `imports.tf` has a commented `import` block for every baseline
+resource, with the ID format documented (they differ between the providers —
+groups import by name in procorp and by UUID in gothub97).
+
+```bash
+# inspect what Terraform would write
+terraform -chdir=stacks/procorp plan -generate-config-out=generated.tf
+```
+
+Uncomment the block, fill in the `id`, open a PR. The plan should say
+`1 to import`. Delete the block after it has applied.
+
+### Destroy / recreate safety
+
+Both sandbox projects carry:
+
+```hcl
+lifecycle {
+  prevent_destroy = true
+}
+```
+
+A Jira project cannot be deleted and recreated without losing every issue in it.
+Any plan that wants to replace the project **will fail at apply time, by
+design**.
+
+If you hit it: do not remove the lifecycle block. Work out why Terraform wants a
+replacement (usually a `ForceNew` attribute like `key` or `project_type_key`
+changing), and either revert that change or `terraform state mv` / re-import
+instead.
+
+### Select-field options (gap G1)
+
+Neither provider manages them.
+
+```bash
+scripts/sync-field-options.py --stack gothub97            # dry run
+scripts/sync-field-options.py --stack gothub97 --apply    # write
+```
+
+It reads the field ID and the desired options from the stack's Terraform
+outputs, so `baseline.yaml` stays the single source of truth. Additive and
+idempotent; it never deletes an option.
+
+### Provider upgrades
+
+Both providers are pinned with `=`, not `~>`, because both are pre-1.0 and make
+breaking changes in patch releases. The provider READMEs both suggest `~> 0.1` —
+for procorp that constraint matches **no published release at all**.
+
+To upgrade:
+
+```bash
+# bump the version in stacks/<stack>/versions.tf, then
+terraform -chdir=stacks/<stack> init -upgrade
+terraform -chdir=stacks/<stack> providers lock \
+  -platform=linux_amd64 -platform=darwin_arm64 -platform=darwin_amd64
+```
+
+Commit the updated `.terraform.lock.hcl` and let the PR plan show you what the
+new schema wants to change.
+
+`.terraform.lock.hcl` **is committed** for both stacks, locked for Linux CI and
+both Mac architectures, so CI and local runs resolve byte-identical provider
+binaries. CI runs `terraform init -lockfile=readonly` and fails rather than
+silently re-resolving.
+
+---
+
+## Security notes
+
+- **No secrets in the repo.** CI reads `JIRA_*` / `TF_API_TOKEN` from GitHub
+  Actions environment secrets; local runs read them from a gitignored `.envrc`.
+  `.envrc.example` holds placeholders only, and `detect-secrets` runs in
+  pre-commit.
+- **The provider blocks are empty on purpose.** Credentials arrive only through
+  the environment, so a token can never land in a `.tf` file, a `.tfvars` file,
+  the state file or a plan artifact.
+- **Plan files are never uploaded as artifacts.** `tfplan` can contain readable
+  resource data; only the trimmed human-readable summary is posted.
+- **Workflow permissions are least-privilege.** `contents: read` everywhere,
+  plus `pull-requests: write` for the plan comment and `issues: write` for the
+  drift issue. Nothing has write access to the repo contents.
+- **Every action is pinned to a commit SHA**, with the version tag in a trailing
+  comment, so a compromised or re-pointed tag cannot change what CI runs.
+- **`persist-credentials: false`** on every checkout, so the `GITHUB_TOKEN` is
+  not left in `.git/config` where a later step could use it.
+- **Applies are never cancelled** (`cancel-in-progress: false`) and are
+  serialised (`max-parallel: 1`). A half-applied change with a released state
+  lock is the worst available outcome.
+- **State is remote and locked** — one HCP workspace per stack, so the apply job
+  and the nightly drift job cannot race.
+- **Dedicated service account.** `svc_jac_terraform`, not a personal admin
+  token, so automation's access is separately revocable and separately
+  attributable in the Jira audit log.
+
+### Out of scope
+
+Neither provider covers **JSM** (request types, queues, SLAs, approvals) or
+**Assets / Insight** (object schemas, object types). If either is in scope,
+budget for the REST API. See gap **G6** in [`COMPARISON.md`](COMPARISON.md).

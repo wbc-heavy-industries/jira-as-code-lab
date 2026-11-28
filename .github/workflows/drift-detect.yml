@@ -1,0 +1,194 @@
+---
+# Nightly drift detection.
+#
+# Runs `terraform plan -detailed-exitcode` against each stack. Exit code 2 means
+# "succeeded, but there are changes" -- i.e. live Jira no longer matches the
+# committed desired state, because someone edited it in the UI.
+#
+# On drift it opens (or updates) one GitHub issue per stack. That issue is the
+# audit artifact: it timestamps when the configuration diverged and shows what
+# changed.
+name: drift-detect
+
+on:
+  schedule:
+    # 09:17 UTC daily = 01:17 America/Los_Angeles. Off the hour on purpose --
+    # GitHub's scheduler is heavily contended at :00.
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TF_VERSION: '1.17.2'
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+
+jobs:
+  drift:
+    name: drift (${{ matrix.stack }})
+    runs-on: ubuntu-latest
+
+    # Read-only credentials are enough here.
+    environment: jira-sandbox-plan
+
+    concurrency:
+      group: tf-drift-${{ matrix.stack }}
+      cancel-in-progress: false
+
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [procorp, gothub97]
+
+    defaults:
+      run:
+        working-directory: stacks/${{ matrix.stack }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: terraform init
+        run: terraform init -lockfile=readonly
+
+      - name: terraform plan -detailed-exitcode
+        id: drift
+        continue-on-error: true
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          ATLASSIAN_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          set +e
+          terraform plan -detailed-exitcode -no-color -lock-timeout=5m 2>&1 \
+            | tee drift.txt
+          code=${PIPESTATUS[0]}
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          # 0 = no changes, 1 = error, 2 = drift detected.
+          case "${code}" in
+            0) echo "state=clean" >> "$GITHUB_OUTPUT" ;;
+            2) echo "state=drift" >> "$GITHUB_OUTPUT" ;;
+            *) echo "state=error" >> "$GITHUB_OUTPUT" ;;
+          esac
+          exit 0
+
+      - name: Build issue body
+        id: body
+        run: |
+          {
+            echo 'text<<DRIFT_EOF'
+            echo "<!-- drift:${{ matrix.stack }} -->"
+            echo "Nightly drift check for \`stacks/${{ matrix.stack }}\` found"
+            echo "that live Jira no longer matches \`main\`."
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Stack | \`${{ matrix.stack }}\` |"
+            echo "| Detected | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+            echo "| Exit code | \`${{ steps.drift.outputs.code }}\` |"
+            echo "| Run | [logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |"
+            echo
+            echo "**Someone changed Jira outside of Terraform.** Resolve it one"
+            echo "of two ways:"
+            echo
+            echo "1. The UI change was wrong — re-run \`terraform-apply\` to"
+            echo "   revert Jira back to the committed state."
+            echo "2. The UI change was right — open a PR that encodes it in"
+            echo "   \`baseline/baseline.yaml\`, so the desired state catches up."
+            echo
+            echo '<details><summary>Drift plan</summary>'
+            echo
+            echo '```terraform'
+            grep -vE '^(jira|atlassian)_.*: (Refreshing|Reading)' drift.txt \
+              | tail -c 50000 || echo 'no output'
+            echo '```'
+            echo
+            echo '</details>'
+            echo 'DRIFT_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open or update drift issue
+        if: steps.drift.outputs.state != 'clean'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
+        with:
+          script: |
+            const stack = '${{ matrix.stack }}';
+            const marker = `<!-- drift:${stack} -->`;
+            const title = `Drift detected: stacks/${stack}`;
+            const body = process.env.DRIFT_BODY;
+            const { owner, repo } = context.repo;
+
+            // One issue per stack, reused. Searching by marker rather than
+            // title survives a title rename.
+            const open = await github.paginate(
+              github.rest.issues.listForRepo,
+              { owner, repo, state: 'open', labels: 'drift', per_page: 100 },
+            );
+            const existing = open.find(
+              (i) => i.body && i.body.includes(marker),
+            );
+
+            if (existing) {
+              await github.rest.issues.update({
+                owner, repo, issue_number: existing.number, title, body,
+              });
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: existing.number,
+                body: 'Still drifting as of the latest nightly check.',
+              });
+              core.notice(`Updated drift issue #${existing.number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner, repo, title, body, labels: ['drift', 'terraform'],
+              });
+              core.notice(`Opened drift issue #${created.data.number}`);
+            }
+        env:
+          DRIFT_BODY: ${{ steps.body.outputs.text }}
+
+      - name: Close drift issue when clean
+        if: steps.drift.outputs.state == 'clean'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
+        with:
+          script: |
+            const stack = '${{ matrix.stack }}';
+            const marker = `<!-- drift:${stack} -->`;
+            const { owner, repo } = context.repo;
+
+            const open = await github.paginate(
+              github.rest.issues.listForRepo,
+              { owner, repo, state: 'open', labels: 'drift', per_page: 100 },
+            );
+            for (const issue of open.filter(
+              (i) => i.body && i.body.includes(marker),
+            )) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: issue.number,
+                body: 'Drift resolved — the nightly plan is clean again.',
+              });
+              await github.rest.issues.update({
+                owner, repo, issue_number: issue.number,
+                state: 'closed', state_reason: 'completed',
+              });
+              core.notice(`Closed drift issue #${issue.number}`);
+            }
+
+      - name: Fail the run on a plan error
+        if: steps.drift.outputs.state == 'error'
+        run: |
+          echo "::error::drift plan failed for ${{ matrix.stack }} (exit ${{ steps.drift.outputs.code }})"
+          exit 1

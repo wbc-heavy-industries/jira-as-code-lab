@@ -1,0 +1,26 @@
+# Local credential template for direnv (https://direnv.net).
+#
+#   cp .envrc.example .envrc && $EDITOR .envrc && direnv allow
+#
+# .envrc is gitignored. PLACEHOLDERS ONLY in this file -- never paste a real
+# token here. Use the dedicated Jira service account token, not your personal
+# admin token.
+#
+# Token source: Atlassian admin -> Service accounts -> svc_jac_terraform -> Credentials
+#   https://admin.atlassian.com/o/6b39afa2-51f5-402f-8661-35f012419add/service-accounts
+
+# ---- stacks/procorp (procorp-solutions/jira) ----
+export JIRA_URL="https://washedbutclean.atlassian.net"
+export JIRA_EMAIL="REPLACE_WITH_SERVICE_ACCOUNT_EMAIL"
+export JIRA_API_TOKEN="REPLACE_WITH_API_TOKEN"
+
+# ---- stacks/gothub97 (gothub97/atlassian) ----
+# Same credentials, different variable names. Both providers talk to the same site.
+export ATLASSIAN_URL="$JIRA_URL"
+export ATLASSIAN_EMAIL="$JIRA_EMAIL"
+export ATLASSIAN_API_TOKEN="$JIRA_API_TOKEN"
+
+# ---- HCP Terraform ----
+# Prefer `terraform login` (writes ~/.terraform.d/credentials.tfrc.json) over
+# exporting a token here.
+# export TF_TOKEN_app_terraform_io="REPLACE_WITH_HCP_TOKEN"

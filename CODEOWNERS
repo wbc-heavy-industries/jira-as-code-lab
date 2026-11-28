@@ -1,0 +1,21 @@
+# Code owners for jira-as-code-lab.
+#
+# Combined with the "Require review from Code Owners" branch protection rule on
+# main, this makes every change to Terraform or CI reviewable by an accountable
+# owner. See README.md -> "Branch protection" for the settings to enable.
+#
+# TODO: replace <GITHUB_OWNER> with your GitHub username (or @org/team once an
+# org exists). One command does it:
+#   grep -rl '<GITHUB_OWNER>' . | xargs sed -i '' 's|<GITHUB_OWNER>|your-handle|g'
+
+# Default owner for everything
+*                       @<GITHUB_OWNER>
+
+# Terraform that mutates live Jira configuration
+/stacks/                @<GITHUB_OWNER>
+/baseline/              @<GITHUB_OWNER>
+
+# CI, secrets plumbing and the approval gates themselves
+/.github/               @<GITHUB_OWNER>
+/CODEOWNERS             @<GITHUB_OWNER>
+/.pre-commit-config.yaml @<GITHUB_OWNER>

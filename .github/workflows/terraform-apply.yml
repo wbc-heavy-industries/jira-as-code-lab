@@ -1,0 +1,123 @@
+---
+# Apply on merge to main, behind a human approval gate.
+#
+# The gate is the GitHub Environment `jira-sandbox`, which must have required
+# reviewers configured. The job pauses before ANY step runs until a reviewer
+# approves, so approving here is the last chance to stop a change.
+#
+# This is also the gate that makes a solo demo work: GitHub will not let you
+# approve your own pull request, but it WILL let you approve your own
+# deployment. See README -> "Branch protection".
+name: terraform-apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'stacks/**'
+      - 'baseline/**'
+      - '.github/workflows/terraform-apply.yml'
+  # Manual re-run, e.g. after fixing credentials.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: '1.17.2'
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+
+jobs:
+  apply:
+    name: apply (${{ matrix.stack }})
+    runs-on: ubuntu-latest
+
+    # The approval gate AND the source of the Jira write credentials.
+    environment:
+      name: jira-sandbox
+      url: https://washedbutclean.atlassian.net/jira/projects
+
+    # NEVER cancel an in-flight apply: a half-applied Jira change with a
+    # released state lock is the worst possible outcome.
+    concurrency:
+      group: tf-apply-${{ matrix.stack }}
+      cancel-in-progress: false
+
+    strategy:
+      # Applies are serialised so two provider stacks never race on the same
+      # site-global Jira objects.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        stack: [procorp, gothub97]
+
+    defaults:
+      run:
+        working-directory: stacks/${{ matrix.stack }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: terraform init
+        run: terraform init -lockfile=readonly
+
+      # Re-plan rather than trusting a plan file from the PR run: main may have
+      # moved on, and a saved plan would silently apply a stale diff.
+      - name: terraform apply
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          ATLASSIAN_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: terraform apply -auto-approve -no-color -lock-timeout=10m
+
+      # Proves idempotency: a correct provider shows no changes immediately
+      # after its own apply. This is comparison row "plan accuracy /
+      # idempotency" measured automatically on every merge.
+      - name: Idempotency check (second plan must be empty)
+        id: idempotency
+        continue-on-error: true
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          ATLASSIAN_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: terraform plan -detailed-exitcode -no-color -lock-timeout=5m
+
+      - name: Report outputs
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          ATLASSIAN_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          {
+            echo "## \`${{ matrix.stack }}\` applied"
+            echo
+            if [ "${{ steps.idempotency.outcome }}" = "success" ]; then
+              echo "Idempotency: **clean** — the second plan showed no changes."
+            else
+              echo "Idempotency: **DIRTY** — the second plan still wants changes."
+              echo "Record this against the provider in \`COMPARISON.md\`."
+            fi
+            echo
+            echo '```'
+            terraform output -no-color || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,195 @@
+---
+# Provider-agnostic desired state for the Jira-as-Code lab.
+#
+# Both root modules read this file with yamldecode(), so the two provider
+# implementations are driven from one source of truth. Nothing provider-specific
+# belongs in here -- no resource names, no argument names, no IDs.
+#
+# Work item: FL-121  |  Epic: FL-7
+schema_version: 1
+
+site:
+  url: https://washedbutclean.atlassian.net
+  # Atlassian service account that owns every API call. Created manually; see
+  # README -> "Manual steps". Its accountId is var.project_lead_account_id.
+  service_account_name: svc_jac_terraform
+
+# ---------------------------------------------------------------------------
+# Namespacing
+# ---------------------------------------------------------------------------
+# Only PROJECTS are scoped to a project in Jira. Issue types, custom fields,
+# groups, workflows, workflow schemes and permission schemes are all SITE-GLOBAL
+# objects. Two stacks on one Jira site would therefore fight over the same
+# objects by name, and whichever applied second would fail or adopt the other's
+# resource.
+#
+# Every global object below is created as "<base name> (<namespace>)", where the
+# namespace is set per stack in variables.tf (TFPRO / TFGOT). Set the stack
+# variable `namespace` to "" only if you are running a single stack on a site.
+projects:
+  procorp:
+    key: TFPRO
+    name: TF Lab (procorp)
+    description: >-
+      Sandbox managed by Terraform via procorp-solutions/jira. Do not edit this
+      project in the Jira UI -- changes will be reverted by the next apply.
+    type_key: software
+    assignee_type: PROJECT_LEAD
+
+  gothub97:
+    key: TFGOT
+    name: TF Lab (gothub97)
+    description: >-
+      Sandbox managed by Terraform via gothub97/atlassian. Do not edit this
+      project in the Jira UI -- changes will be reverted by the next apply.
+    type_key: software
+    assignee_type: PROJECT_LEAD
+    # gothub97/atlassian exposes project_template_key; procorp-solutions/jira
+    # does not. Ignored by the procorp stack.
+    template_key: com.pyxis.greenhopper.jira:gh-simplified-scrum-classic
+
+# ---------------------------------------------------------------------------
+# Issue types
+# ---------------------------------------------------------------------------
+issue_types:
+  access_request:
+    name: Access Request
+    description: A request for access to a system, dataset or environment.
+  access_review:
+    name: Access Review
+    description: A periodic recertification of access already granted.
+
+issue_type_scheme:
+  name: TF Lab Issue Types
+  description: Issue types available in the sandbox project.
+
+# The issue type used for anything not explicitly mapped. Must already exist on
+# the site as a global issue type.
+default_issue_type_name: Task
+
+# ---------------------------------------------------------------------------
+# Custom fields
+# ---------------------------------------------------------------------------
+custom_fields:
+  data_classification:
+    name: Data Classification
+    description: Sensitivity classification of the data this request touches.
+    # Single-select list.
+    type: com.atlassian.jira.plugin.system.customfieldtypes:select
+    searcher_key: com.atlassian.jira.plugin.system.customfieldtypes:multiselectsearcher
+    # !! GAP G1 (see COMPARISON.md) !!
+    # NEITHER provider can manage select-list options. Both create the field
+    # shell only. These values are the desired state of record; they are applied
+    # by scripts/sync-field-options.py until a provider supports them. Editing
+    # this list therefore produces NO terraform plan diff.
+    options:
+      - Public
+      - Internal
+      - Confidential
+      - Restricted
+
+# ---------------------------------------------------------------------------
+# Groups
+# ---------------------------------------------------------------------------
+groups:
+  approvers:
+    # Rendered as "tf-lab-approvers-tfpro" / "tf-lab-approvers-tfgot".
+    name: tf-lab-approvers
+    description: >-
+      Holds ADMINISTER_PROJECTS on the sandbox project. Membership is the
+      least-privilege control this lab demonstrates.
+    # Atlassian accountIds. Appended to by var.approver_account_ids.
+    # Adding an entry here is the canonical demo change: it produces a real,
+    # reviewable plan diff.
+    members:
+      # rdc (talktome@ogdaronc.co) -- repo owner
+      - 712020:066fe7da-4d33-4074-9529-3dff7a2d0ba9
+
+# ---------------------------------------------------------------------------
+# Permission scheme
+# ---------------------------------------------------------------------------
+permission_scheme:
+  name: TF Lab Permissions
+  description: >-
+    Restricts project administration to the tf-lab-approvers group. Jira
+    replaces the full grant set on update, so this list is exhaustive.
+  grants:
+    # The requirement this lab exists to prove: project admin is held by one
+    # named group, not by "anyone" and not by individual users.
+    - permission: ADMINISTER_PROJECTS
+      holder_type: group
+      holder_group: approvers
+    - permission: BROWSE_PROJECTS
+      holder_type: group
+      holder_group: approvers
+    - permission: CREATE_ISSUES
+      holder_type: group
+      holder_group: approvers
+    - permission: EDIT_ISSUES
+      holder_type: group
+      holder_group: approvers
+    - permission: ASSIGN_ISSUES
+      holder_type: group
+      holder_group: approvers
+    - permission: RESOLVE_ISSUES
+      holder_type: group
+      holder_group: approvers
+    - permission: CLOSE_ISSUES
+      holder_type: group
+      holder_group: approvers
+    - permission: ADD_COMMENTS
+      holder_type: group
+      holder_group: approvers
+
+# ---------------------------------------------------------------------------
+# Workflow
+# ---------------------------------------------------------------------------
+# Only gothub97/atlassian can build a workflow from statuses and transitions.
+# The procorp stack consumes `workflow_scheme.default_workflow` and ignores the
+# `workflow` block entirely (GAP G2).
+workflow:
+  name: TF Lab Access Review
+  description: To Do -> In Review -> Approved / Rejected.
+  statuses:
+    - name: To Do
+      reference: todo
+      category: TODO
+    - name: In Review
+      reference: in_review
+      category: IN_PROGRESS
+    - name: Approved
+      reference: approved
+      category: DONE
+    - name: Rejected
+      reference: rejected
+      category: DONE
+  transitions:
+    - name: Create
+      from: null
+      to: todo
+      type: initial
+    - name: Submit for Review
+      from: todo
+      to: in_review
+      type: directed
+    - name: Approve
+      from: in_review
+      to: approved
+      type: directed
+    - name: Reject
+      from: in_review
+      to: rejected
+      type: directed
+    - name: Reopen
+      from: rejected
+      to: todo
+      type: directed
+
+workflow_scheme:
+  name: TF Lab Workflow Scheme
+  description: Maps the access-request issue types onto the review workflow.
+  # Name of an existing global workflow, used for unmapped issue types.
+  # "jira" is the stock Jira default. Verify with:
+  #   terraform console -> data.jira_workflow
+  # or GET /rest/api/3/workflow/search
+  default_workflow: jira

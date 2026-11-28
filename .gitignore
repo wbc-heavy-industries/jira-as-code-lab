@@ -1,0 +1,36 @@
+# Terraform working directories and plugin cache
+.terraform/
+.terraform.tfstate.lock.info
+
+# State files must never be committed -- state lives in the remote backend
+*.tfstate
+*.tfstate.*
+
+# Variable files may contain account IDs / site-specific values.
+# The *.example templates ARE committed.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Saved plans (may contain readable resource data)
+*.tfplan
+plan.out
+plan.txt
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Local credential helpers -- only the .example is committed
+.envrc
+.env
+
+# IMPORTANT: .terraform.lock.hcl is deliberately NOT ignored.
+# The dependency lock file is committed so CI and local runs resolve
+# byte-identical provider binaries. Do not add it here.
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

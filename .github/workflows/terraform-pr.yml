@@ -1,0 +1,173 @@
+---
+# Plan on every pull request. Posts one sticky comment per stack so a reviewer
+# can read the diff without opening the Actions log.
+#
+# This workflow NEVER applies. The only credentials it sees come from the
+# `jira-sandbox-plan` environment, which should hold a read-scoped token and
+# must have NO required reviewers (otherwise every plan would block).
+name: terraform-pr
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'stacks/**'
+      - 'baseline/**'
+      - '.tflint.hcl'
+      - '.github/workflows/terraform-pr.yml'
+
+# Least privilege: read the repo, write PR comments. Nothing else.
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: '1.17.2'
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+
+jobs:
+  plan:
+    name: plan (${{ matrix.stack }})
+    runs-on: ubuntu-latest
+
+    # One concurrent plan per stack per PR. A new push cancels the stale plan --
+    # safe here because planning has no side effects.
+    concurrency:
+      group: tf-plan-${{ github.event.pull_request.number }}-${{ matrix.stack }}
+      cancel-in-progress: true
+
+    environment: jira-sandbox-plan
+
+    strategy:
+      # Never stop planning gothub97 because procorp failed -- a reviewer wants
+      # both diffs.
+      fail-fast: false
+      matrix:
+        stack: [procorp, gothub97]
+
+    defaults:
+      run:
+        working-directory: stacks/${{ matrix.stack }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      # fmt runs from the repo root so an unformatted file in either stack fails.
+      - name: terraform fmt -check
+        working-directory: .
+        run: terraform fmt -check -recursive -diff
+
+      - name: terraform init
+        run: terraform init -lockfile=readonly
+
+      - name: terraform validate
+        run: terraform validate -no-color
+
+      - name: Setup tflint
+        uses: terraform-linters/setup-tflint@90f302c255ef959cbfb4bd10581afecdb7ece3e6  # v4
+        with:
+          tflint_version: v0.66.0
+
+      - name: tflint
+        run: tflint --config="${GITHUB_WORKSPACE}/.tflint.hcl" --format=compact
+
+      - name: terraform plan
+        id: plan
+        # continue-on-error so the plan comment still gets posted when the plan
+        # fails -- the error text is the most useful thing to show a reviewer.
+        # The final step re-fails the job.
+        continue-on-error: true
+        env:
+          JIRA_URL: ${{ secrets.JIRA_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          ATLASSIAN_URL: ${{ secrets.JIRA_URL }}
+          ATLASSIAN_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: |
+          set -o pipefail
+          terraform plan -no-color -lock-timeout=5m -out=tfplan 2>&1 | tee plan.txt
+
+      # The plan file can contain resource data. Never upload it as an artifact
+      # on a public repo; the human-readable summary in the comment is enough.
+      - name: Summarise plan
+        id: summary
+        if: always()
+        run: |
+          {
+            echo 'body<<PLAN_EOF'
+            echo "<!-- tf-plan:${{ matrix.stack }} -->"
+            echo "### \`${{ matrix.stack }}\` — terraform plan"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Status | \`${{ steps.plan.outcome }}\` |"
+            echo "| Commit | \`${{ github.event.pull_request.head.sha }}\` |"
+            echo
+            echo '<details><summary>Plan output</summary>'
+            echo
+            echo '```terraform'
+            # Trim the noisy refresh lines and cap the size: a GitHub comment
+            # is limited to 65536 characters.
+            grep -vE '^(jira|atlassian)_.*: (Refreshing|Reading)' plan.txt \
+              | tail -c 50000 || echo 'no plan output'
+            echo '```'
+            echo
+            echo '</details>'
+            echo
+            if grep -qE '^Plan: .*to destroy' plan.txt 2>/dev/null; then
+              echo '> [!WARNING]'
+              echo '> This plan **destroys or replaces** resources. Both sandbox'
+              echo '> projects carry `prevent_destroy = true`; confirm the'
+              echo '> rollback notes on this PR before approving.'
+            fi
+            echo 'PLAN_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post plan comment
+        if: always()
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b  # v7
+        with:
+          script: |
+            const marker = `<!-- tf-plan:${{ matrix.stack }} -->`;
+            const body = process.env.PLAN_BODY;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 },
+            );
+            const existing = comments.find(
+              (c) => c.body && c.body.includes(marker),
+            );
+
+            // Update in place so a PR with many pushes keeps one comment per
+            // stack instead of a wall of stale plans.
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: existing.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number, body,
+              });
+            }
+        env:
+          PLAN_BODY: ${{ steps.summary.outputs.body }}
+
+      - name: Fail the check if plan failed
+        if: steps.plan.outcome == 'failure'
+        run: |
+          echo "::error::terraform plan failed for stack ${{ matrix.stack }}"
+          exit 1

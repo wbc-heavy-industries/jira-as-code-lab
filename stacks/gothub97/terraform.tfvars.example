@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars (gitignored) for local runs:
+#
+#   cp terraform.tfvars.example terraform.tfvars
+#
+# Every variable here has a working default, so a local run needs this file only
+# to override something. Credentials are NEVER set here -- they come from the
+# ATLASSIAN_* environment variables (see ../../.envrc.example).
+
+# Suffix for site-global objects created by this stack.
+# namespace = "TFGOT"
+
+# Project lead. Defaults to the svc_jac_terraform service account.
+# project_lead_account_id = "712020:447483b8-c6bf-4e83-b340-206966ceda75"
+
+# Extra members for tf-lab-approvers-tfgot, beyond baseline.yaml.
+# approver_account_ids = [
+#   "REPLACE_WITH_ATLASSIAN_ACCOUNT_ID",
+# ]
