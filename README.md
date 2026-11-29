@@ -156,6 +156,7 @@ Set it to `""` when a single stack owns a whole site. See gap **G5** in
     ├── pull_request_template.md
     └── workflows/
         ├── terraform-pr.yml       on PR: fmt · init · validate · tflint · plan → PR comment
+        │                           (no path filter — see README on required checks)
         ├── terraform-apply.yml    on push to main: apply, gated on the jira-sandbox environment
         └── drift-detect.yml       nightly: plan -detailed-exitcode → opens/updates an issue
 ```
@@ -408,6 +409,14 @@ Settings → Branches → Add branch protection rule → `main`:
 - [ ] **Dismiss stale pull request approvals when new commits are pushed**
 - [ ] **Require status checks to pass before merging**, and mark these required:
       `plan (procorp)` and `plan (gothub97)`
+
+> **Why `terraform-pr.yml` has no `paths:` filter.** Required status checks and
+> path filters are mutually incompatible on the same workflow: a PR touching
+> only `README.md` would never run the workflow, the required checks would never
+> report, and the PR would be unmergeable with no way out short of an admin
+> override. So the plan runs on every PR and harmlessly reports "No changes" for
+> irrelevant ones. `terraform-apply.yml` and `drift-detect.yml` keep their path
+> filters, because nothing is gated on them reporting.
 - [ ] **Require branches to be up to date before merging**
 - [ ] **Require conversation resolution before merging**
 - [ ] **Do not allow bypassing the above settings** (applies the rules to admins

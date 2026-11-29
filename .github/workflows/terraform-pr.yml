@@ -15,14 +15,21 @@
 # read-only GITHUB_TOKEN. Do not change this trigger.
 name: terraform-pr
 
+# NOTE: deliberately NO `paths:` filter here, unlike terraform-apply.yml and
+# drift-detect.yml.
+#
+# `plan (procorp)` and `plan (gothub97)` are REQUIRED status checks on main. A
+# path filter would mean a PR touching only README.md never runs this workflow,
+# so the required checks never report, so the PR can never be merged -- stuck
+# with no way out short of an admin override. Required checks and path filters
+# are mutually incompatible on the same workflow.
+#
+# The cost is a plan on PRs that cannot affect Jira, which takes about a minute
+# and is free on a public repo. The plan harmlessly reports "No changes". That
+# is a much better trade than an unmergeable PR.
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'stacks/**'
-      - 'baseline/**'
-      - '.tflint.hcl'
-      - '.github/workflows/terraform-pr.yml'
 
 # Least privilege: read the repo, write PR comments. Nothing else.
 permissions:
