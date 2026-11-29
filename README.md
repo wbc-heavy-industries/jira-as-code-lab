@@ -334,7 +334,7 @@ An org does **not** let you approve your own pull request — not even as org
 owner. With `Require approvals: 1` and no second member, your own PRs are
 unmergeable. The approval that works solo is the **environment** gate below, and
 that is where this repo puts the human decision. See the caveat under
-[Branch protection](#branch-protection--set-these-manually-on-main).
+[Branch protection](#branch-protection-on-main--already-configured).
 
 ### Environments
 
@@ -399,51 +399,63 @@ Two residual exposures to be aware of rather than surprised by:
   provider configuration rather than a resource attribute, so it is not written
   to state.
 
-### Branch protection — set these manually on `main`
+### Branch protection on `main` — already configured
 
-Settings → Branches → Add branch protection rule → `main`:
+Applied via the API; verify or change at
+[Settings → Branches](https://github.com/wbc-heavy-industries/jira-as-code-lab/settings/branches).
 
-- [ ] **Require a pull request before merging**
-- [ ] **Require approvals: 1**
-- [ ] **Require review from Code Owners**
-- [ ] **Dismiss stale pull request approvals when new commits are pushed**
-- [ ] **Require status checks to pass before merging**, and mark these required:
-      `plan (procorp)` and `plan (gothub97)`
+| Setting | State | Why |
+|---|---|---|
+| Require a pull request before merging | **on** | no direct commits to `main` |
+| Required approvals | **0** | see below |
+| Require review from Code Owners | **off** | see below |
+| Dismiss stale approvals on new commits | **on** | an approval covers the code it was given for |
+| Require status checks | **on**, strict | `plan (procorp)`, `plan (gothub97)` |
+| Require branches to be up to date | **on** | plan is computed against current `main` |
+| Require conversation resolution | **on** | review comments cannot be ignored |
+| Force pushes | **blocked** | history is the audit trail |
+| Deletions | **blocked** | |
+| Enforce on administrators | **on** | the rules apply to you too |
 
-> **Why `terraform-pr.yml` has no `paths:` filter.** Required status checks and
-> path filters are mutually incompatible on the same workflow: a PR touching
-> only `README.md` would never run the workflow, the required checks would never
-> report, and the PR would be unmergeable with no way out short of an admin
-> override. So the plan runs on every PR and harmlessly reports "No changes" for
-> irrelevant ones. `terraform-apply.yml` and `drift-detect.yml` keep their path
-> filters, because nothing is gated on them reporting.
-- [ ] **Require branches to be up to date before merging**
-- [ ] **Require conversation resolution before merging**
-- [ ] **Do not allow bypassing the above settings** (applies the rules to admins
-      — i.e. to you)
-- [ ] **Allow force pushes: OFF**
-- [ ] **Allow deletions: OFF**
+#### The two rules that are deliberately off
 
-> **Solo-operator caveat, worth knowing before you demo.** GitHub will not let
-> you approve your own pull request. With "Require approvals: 1" enabled and no
-> second collaborator, you cannot merge your own PR at all.
->
-> GitHub **will** let you approve your own *deployment*. So the human gate that
-> actually works solo is the `jira-sandbox` environment reviewer, and that is
-> where this repo puts the approval step.
->
-> Pick one:
-> - **Demoing solo:** leave "Require approvals" **off**, keep required status
->   checks and the environment gate on. The PR → plan → merge → approve → apply
->   flow works end to end, and the approval is real.
-> - **Demoing the full control set:** add a second collaborator (or a second
->   account) and turn "Require approvals: 1" on.
->
-> Either way the plan comment, the required checks, CODEOWNERS and the
-> environment approval are all genuine. Only the PR-approval step needs a second
-> human.
+Both are off for the same single reason: **GitHub never lets you approve your own
+pull request.** On a one-person repo, each of these makes every PR permanently
+unmergeable rather than merely reviewed.
 
----
+- **Required approvals: 0.** With `1`, your own PRs can never be merged.
+- **Require review from Code Owners: off.** This is the subtle one. It demands an
+  *approving review from a code owner* — so with you as the only member of
+  `platform-team`, it reintroduces exactly the same deadlock even though
+  approvals are set to 0. Enabling it would silently undo the choice above.
+
+**CODEOWNERS is still doing real work.** It automatically requests review from
+`@wbc-heavy-industries/platform-team` on every PR, documents accountable
+ownership per path, and is validated by GitHub (`gh api
+repos/wbc-heavy-industries/jira-as-code-lab/codeowners/errors` returns zero
+errors). What it is not, right now, is a hard merge gate.
+
+**The human approval gate is real, and it is the environment.** GitHub *does*
+permit approving your own *deployment*, so `terraform apply` genuinely cannot run
+until a human clicks approve. Nothing in this configuration is bypassed or
+pretended.
+
+To upgrade to the full control set, invite a second account to the org, add it to
+`platform-team`, then set required approvals to `1` and turn on code owner
+reviews. No other change is needed.
+
+#### Deployment environments — already configured
+
+| Environment | Reviewers | Branches | Token to store |
+|---|---|---|---|
+| `jira-sandbox-plan` | none | any | **read-only** |
+| `jira-sandbox` | `rdc-wbc` | **`main` only** | **read-write** |
+
+`jira-sandbox` is restricted to the `main` branch, so the read-write token cannot
+be reached from a feature branch even by a workflow that asked for it.
+
+`prevent_self_review` is **off** on `jira-sandbox` — deliberately, since it is
+what makes the solo approval possible. Turn it on if a second reviewer joins.
 
 ## Demo script (5–10 minutes)
 

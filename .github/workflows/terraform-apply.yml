@@ -7,7 +7,7 @@
 #
 # This is also the gate that makes a solo demo work: GitHub will not let you
 # approve your own pull request, but it WILL let you approve your own
-# deployment. See README -> "Branch protection".
+# deployment. See README -> "Branch protection on main".
 name: terraform-apply
 
 on:

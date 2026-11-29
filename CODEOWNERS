@@ -1,8 +1,14 @@
 # Code owners for wbc-heavy-industries/jira-as-code-lab.
 #
-# Combined with the "Require review from Code Owners" branch protection rule on
-# main, this makes every change to Jira configuration or CI reviewable by an
-# accountable owner. See README -> "Branch protection".
+# This requests review from the owning team on every PR and records accountable
+# ownership per path.
+#
+# NOTE: the "Require review from Code Owners" branch protection rule is
+# currently OFF, so these are not hard merge gates. The rule demands an
+# *approving review from a code owner*, and GitHub never lets you approve your
+# own PR -- with one person in platform-team it would make every PR permanently
+# unmergeable. Turn it on as soon as a second reviewer joins the team.
+# See README -> "Branch protection on main".
 #
 # ---------------------------------------------------------------------------
 # Two prerequisites, or this file silently does nothing
